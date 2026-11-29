@@ -12,8 +12,13 @@ iOS native audio bridge for Antigravity CLI (`agy`), implementing the bidirectio
 - **Zero-Mac Cloud Build**: GitHub Actions (`macos-latest`) + `XcodeGen` builds `AgyAudioBridge-iOS-unsigned.ipa` automatically on every push.
 
 ## Quick Start
-1. Download `AgyAudioBridge-iOS-unsigned.ipa` from the repository's **Actions** tab.
-2. Sign and install to iPhone via SideStore / AltStore / Sideloadly / personal developer certificate.
+1. **Recommended (SideStore one-tap OTA updates, no USB needed after SideStore setup)**:
+   - Open SideStore on iPhone → **Sources** → `+` → add:
+     ```
+     https://github.com/hewenhan/AgyAudioBridgeIOS/releases/download/latest/sidestore-source.json
+     ```
+   - Install **AudioBridge** directly inside SideStore; future pushes auto-update via one tap.
+2. Or download `AgyAudioBridge.ipa` from [Releases (`latest`)](https://github.com/hewenhan/AgyAudioBridgeIOS/releases/tag/latest) or the **Actions** tab and sign manually.
 3. Open **AudioBridge** on iPhone, grant Microphone & Local Network permissions, and tap **启动 AudioBridge 服务**.
 4. On your Linux/macOS host running `agy`:
    ```bash

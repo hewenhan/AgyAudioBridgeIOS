@@ -5,6 +5,9 @@ on:
     branches: [master, main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-ios:
     runs-on: macos-latest
@@ -22,8 +25,13 @@ jobs:
         run: xcodegen generate
 
       - name: Build unsigned Release arm64 .app
+        env:
+          BUILD_NUM: ${{ github.run_number }}
         run: |
           set -o pipefail
+          MARKETING_VER="1.0.${BUILD_NUM}"
+          echo "MARKETING_VER=${MARKETING_VER}" >> "$GITHUB_ENV"
+          echo "BUILD_NUM=${BUILD_NUM}" >> "$GITHUB_ENV"
           xcodebuild \
             -project AgyAudioBridge.xcodeproj \
             -scheme AgyAudioBridge \
@@ -31,6 +39,8 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            MARKETING_VERSION="${MARKETING_VER}" \
+            CURRENT_PROJECT_VERSION="${BUILD_NUM}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -46,15 +56,100 @@ jobs:
         run: |
           APP_PATH="build/Build/Products/Release-iphoneos/AgyAudioBridge.app"
           test -d "$APP_PATH"
-          rm -rf dist AgyAudioBridge-iOS-unsigned.ipa
+          rm -rf dist AgyAudioBridge.ipa
           mkdir -p dist/Payload
           cp -R "$APP_PATH" dist/Payload/
-          (cd dist && zip -qry ../AgyAudioBridge-iOS-unsigned.ipa Payload)
-          ls -lh AgyAudioBridge-iOS-unsigned.ipa
+          (cd dist && zip -qry ../AgyAudioBridge.ipa Payload)
+          IPA_SIZE=$(stat -f%z AgyAudioBridge.ipa)
+          echo "IPA_SIZE=${IPA_SIZE}" >> "$GITHUB_ENV"
+          ls -lh AgyAudioBridge.ipa
+
+      - name: Generate SideStore source JSON
+        env:
+          REPO: ${{ github.repository }}
+          SHA_SHORT: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os
+
+          repo = os.environ["REPO"]
+          ver = os.environ["MARKETING_VER"]
+          build_num = os.environ["BUILD_NUM"]
+          size = int(os.environ["IPA_SIZE"])
+          sha7 = os.environ["SHA_SHORT"][:7]
+          now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          source_url = f"https://github.com/{repo}/releases/download/latest/sidestore-source.json"
+          download_url = f"https://github.com/{repo}/releases/download/latest/AgyAudioBridge.ipa"
+          icon_url = f"https://raw.githubusercontent.com/{repo}/master/Assets/icon.png"
+          desc = f"v{ver} (build {build_num}, commit {sha7}) - JETSKI-AUDIO/1 + Apple VoiceProcessingIO hardware AEC/NS."
+
+          doc = {
+              "name": "AgyAudioBridge iOS",
+              "identifier": "com.hewenhan.agyaudiobridge.source",
+              "sourceURL": source_url,
+              "subtitle": "Native JETSKI-AUDIO/1 audio bridge for Antigravity CLI",
+              "description": "Automated builds of AgyAudioBridge for iOS with Apple VoiceProcessingIO hardware AEC/NS.",
+              "iconURL": icon_url,
+              "website": f"https://github.com/{repo}",
+              "tintColor": "#3FB950",
+              "apps": [
+                  {
+                      "name": "AudioBridge",
+                      "bundleIdentifier": "com.hewenhan.agyaudiobridge",
+                      "developerName": "hewenhan",
+                      "subtitle": "Native Antigravity CLI (JETSKI-AUDIO/1) iOS audio bridge",
+                      "localizedDescription": (
+                          "Single-port bidirectional JETSKI-AUDIO/1 TCP audio bridge for Antigravity CLI (ANTIGRAVITY_MIC). "
+                          "Uses Apple VoiceProcessingIO for hardware AEC/NS and supports lock-screen background audio."
+                      ),
+                      "iconURL": icon_url,
+                      "tintColor": "#3FB950",
+                      "category": "utilities",
+                      "version": ver,
+                      "versionDate": now_iso,
+                      "versionDescription": desc,
+                      "downloadURL": download_url,
+                      "size": size,
+                      "versions": [
+                          {
+                              "version": ver,
+                              "buildVersion": build_num,
+                              "date": now_iso,
+                              "localizedDescription": desc,
+                              "downloadURL": download_url,
+                              "size": size,
+                              "minOSVersion": "16.0",
+                          }
+                      ],
+                  }
+              ],
+              "news": [],
+          }
+
+          with open("sidestore-source.json", "w", encoding="utf-8") as f:
+              json.dump(doc, f, indent=2, ensure_ascii=False)
+          print(open("sidestore-source.json", encoding="utf-8").read())
+          PY
+
+      - name: Publish latest GitHub Release for SideStore
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TITLE="AgyAudioBridge iOS v${MARKETING_VER} (build ${BUILD_NUM})"
+          NOTES="Automated iOS build from commit ${GITHUB_SHA:0:7}. SideStore Source URL: https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/sidestore-source.json"
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest AgyAudioBridge.ipa sidestore-source.json --clobber
+            gh release edit latest --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create latest AgyAudioBridge.ipa sidestore-source.json \
+              --title "$TITLE" \
+              --notes "$NOTES"
+          fi
 
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: AgyAudioBridge-iOS-unsigned-ipa
-          path: AgyAudioBridge-iOS-unsigned.ipa
+          path: AgyAudioBridge.ipa
           retention-days: 30
