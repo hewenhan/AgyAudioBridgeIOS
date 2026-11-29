@@ -3,6 +3,7 @@
 *.xcworkspace
 Pods/
 Podfile.lock
+Frameworks/
 build/
 dist/
 *.ipa

@@ -15,26 +15,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Show Xcode and CocoaPods versions
-        run: |
-          xcodebuild -version
-          pod --version || brew install cocoapods
+      - name: Show Xcode version
+        run: xcodebuild -version
 
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Download ONNX Runtime iOS static xcframework
+        run: |
+          mkdir -p Frameworks
+          curl -fL --retry 3 \
+            -o /tmp/onnxruntime-ios.zip \
+            "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.30.0/onnxruntime-ios-static-xcframework-1.30.0.xcframework.zip"
+          unzip -q /tmp/onnxruntime-ios.zip -d Frameworks
+          test -d Frameworks/onnxruntime.xcframework
+          rm -f /tmp/onnxruntime-ios.zip
+
       - name: Generate Xcode project
         run: xcodegen generate
-
-      - name: Install CocoaPods dependencies
-        run: |
-          set -o pipefail
-          pod install --repo-update 2>&1 | tee pod.log || {
-            grep -E "error:|ERROR|\[!\]" pod.log | head -n 30 | while IFS= read -r line; do
-              echo "::error::${line}"
-            done
-            exit 1
-          }
 
       - name: Build unsigned Release arm64 .app
         env:
@@ -45,7 +43,7 @@ jobs:
           echo "MARKETING_VER=${MARKETING_VER}" >> "$GITHUB_ENV"
           echo "BUILD_NUM=${BUILD_NUM}" >> "$GITHUB_ENV"
           xcodebuild \
-            -workspace AgyAudioBridge.xcworkspace \
+            -project AgyAudioBridge.xcodeproj \
             -scheme AgyAudioBridge \
             -configuration Release \
             -sdk iphoneos \
@@ -58,7 +56,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             AD_HOC_CODE_SIGNING_ALLOWED=NO \
             build 2>&1 | tee build.log || {
-              grep -E "error:|BUILD FAILED" build.log | head -n 30 | while IFS= read -r line; do
+              grep -E "error:|BUILD FAILED|Undefined symbols" build.log | head -n 30 | while IFS= read -r line; do
                 echo "::error::${line}"
               done
               exit 1

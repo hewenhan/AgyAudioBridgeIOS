@@ -1,5 +1,4 @@
 import Foundation
-import onnxruntime_objc
 
 /// On-device Alibaba 3D-Speaker CAM++ speaker verification engine
 /// (pure Swift Kaldi Fbank + ONNX Runtime ARM64).
@@ -93,10 +92,7 @@ final class VoiceprintEngine {
     // ONNX Runtime state
     private let loadLock = NSLock()
     private let inferLock = NSLock()
-    private var ortEnv: ORTEnv?
-    private var ortSession: ORTSession?
-    private var inputName: String?
-    private var outputName: String?
+    private var ortRunner: OrtRunner?
     private var rawModelReady: Bool = false
     private var rawModelError: String? = nil
 
@@ -146,25 +142,8 @@ final class VoiceprintEngine {
                     userInfo: [NSLocalizedDescriptionKey: "Bundle missing \(Self.modelResource).\(Self.modelExtension)"]
                 )
             }
-            let env = try ORTEnv(loggingLevel: .warning)
-            let opts = try ORTSessionOptions()
-            try opts.setIntraOpNumThreads(2)
-            try opts.setGraphOptimizationLevel(.all)
-            let session = try ORTSession(env: env, modelPath: modelPath, sessionOptions: opts)
-            let inNames = try session.inputNames()
-            let outNames = try session.outputNames()
-            guard let firstIn = inNames.first, let firstOut = outNames.first else {
-                throw NSError(
-                    domain: "VoiceprintEngine",
-                    code: -2,
-                    userInfo: [NSLocalizedDescriptionKey: "ONNX model missing input/output names"]
-                )
-            }
-
-            self.ortEnv = env
-            self.ortSession = session
-            self.inputName = firstIn
-            self.outputName = firstOut
+            let runner = try OrtRunner(modelPath: modelPath, numThreads: 2)
+            self.ortRunner = runner
             self.rawModelReady = true
             self.rawModelError = nil
 
@@ -427,27 +406,12 @@ final class VoiceprintEngine {
 
         inferLock.lock()
         defer { inferLock.unlock() }
-        guard let session = ortSession, let inName = inputName, let outName = outputName else {
+        guard let runner = ortRunner else {
             return nil
         }
 
         do {
-            let inputMutableData = NSMutableData(data: fbankData)
-            let shape: [NSNumber] = [1, NSNumber(value: nFrames), NSNumber(value: Self.nMels)]
-            let tensor = try ORTValue(
-                tensorData: inputMutableData,
-                elementType: .float,
-                shape: shape
-            )
-            let outputs = try withExtendedLifetime(inputMutableData) {
-                try session.run(
-                    withInputs: [inName: tensor],
-                    outputNames: Set([outName]),
-                    runOptions: nil
-                )
-            }
-            guard let outVal = outputs[outName] else { return nil }
-            let outData = try outVal.tensorData() as Data
+            let outData = try runner.runFbankData(fbankData, nFrames: nFrames, nMels: Self.nMels)
             let floatCount = outData.count / MemoryLayout<Float>.size
             guard floatCount > 0 else { return nil }
 
