@@ -23,6 +23,7 @@ jobs:
 
       - name: Build unsigned Release arm64 .app
         run: |
+          set -o pipefail
           xcodebuild \
             -project AgyAudioBridge.xcodeproj \
             -scheme AgyAudioBridge \
@@ -34,7 +35,12 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             AD_HOC_CODE_SIGNING_ALLOWED=NO \
-            build
+            build 2>&1 | tee build.log || {
+              grep -E "error:|BUILD FAILED" build.log | head -n 20 | while IFS= read -r line; do
+                echo "::error::${line}"
+              done
+              exit 1
+            }
 
       - name: Package unsigned IPA
         run: |

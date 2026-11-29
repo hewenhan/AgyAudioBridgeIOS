@@ -7,7 +7,7 @@ import Foundation
 /// guarantees Apple's VoiceProcessingIO AudioUnit has an exact reference signal for acoustic echo
 /// cancellation (AEC) and noise suppression (NS), while supporting seamless route changes across
 /// built-in speaker, wired headsets, and AirPods/Bluetooth HFP.
-final class AudioIOEngine {
+final class AudioIOEngine: NSObject {
     static let micSampleRate: Double = 16_000.0
     static let micChunkBytes: Int = 640 // 20ms @ 16kHz mono s16le
 
