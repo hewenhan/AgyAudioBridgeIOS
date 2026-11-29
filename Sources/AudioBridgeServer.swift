@@ -65,6 +65,7 @@ final class AudioBridgeServer: ObservableObject {
 
     private var audioListener: NWListener?
     private var statusListener: NWListener?
+    private var pendingSessions: [ObjectIdentifier: ClientSession] = [:]
     private var currentMicSession: ClientSession?
     private var currentSpkSession: ClientSession?
     private var serverGeneration: Int = 0
@@ -234,6 +235,9 @@ final class AudioBridgeServer: ObservableObject {
 
         serverQueue.async {
             self.serverGeneration += 1
+            let pending = Array(self.pendingSessions.values)
+            self.pendingSessions.removeAll()
+            pending.forEach { $0.close() }
             self.currentMicSession?.close()
             self.currentMicSession = nil
             self.currentSpkSession?.close()
@@ -267,6 +271,9 @@ final class AudioBridgeServer: ObservableObject {
             self.serverGeneration += 1
             let gen = self.serverGeneration
 
+            let pending = Array(self.pendingSessions.values)
+            self.pendingSessions.removeAll()
+            pending.forEach { $0.close() }
             self.currentMicSession?.close()
             self.currentMicSession = nil
             self.currentSpkSession?.close()
@@ -366,6 +373,7 @@ final class AudioBridgeServer: ObservableObject {
             onMicActivated: { [weak self] sess in
                 self?.serverQueue.async {
                     guard let self = self else { return }
+                    self.pendingSessions.removeValue(forKey: ObjectIdentifier(sess))
                     if self.currentMicSession !== sess {
                         self.currentMicSession?.close()
                         self.currentMicSession = sess
@@ -384,13 +392,15 @@ final class AudioBridgeServer: ObservableObject {
                 }
             },
             onSpeakerActivated: { [weak self] sess, rate in
-                self?.serverQueue.async {
-                    guard let self = self else { return }
+                guard let self = self else { return }
+                // Prepare speaker resampler synchronously before REPLY_OK / pipelined 'A' frames
+                self.audioEngine.prepareSpeaker(rate: rate)
+                self.serverQueue.async {
+                    self.pendingSessions.removeValue(forKey: ObjectIdentifier(sess))
                     if self.currentSpkSession !== sess {
                         self.currentSpkSession?.close()
                         self.currentSpkSession = sess
                     }
-                    self.audioEngine.prepareSpeaker(rate: rate)
                     self.stateLock.lock()
                     self.rawSpkActive = true
                     self.stateLock.unlock()
@@ -415,6 +425,7 @@ final class AudioBridgeServer: ObservableObject {
             onClosed: { [weak self] sess in
                 self?.serverQueue.async {
                     guard let self = self else { return }
+                    self.pendingSessions.removeValue(forKey: ObjectIdentifier(sess))
                     if self.currentMicSession === sess {
                         self.currentMicSession = nil
                         self.audioEngine.setMicSink(nil)
@@ -433,6 +444,7 @@ final class AudioBridgeServer: ObservableObject {
                 }
             }
         )
+        pendingSessions[ObjectIdentifier(session)] = session
         session.start()
     }
 
