@@ -47,6 +47,17 @@ final class AudioBridgeServer: ObservableObject {
     @Published var audioRoute: String = ""
     @Published var recentLogs: [String] = []
 
+    // Published on-device voiceprint state (always mutated on main thread)
+    @Published var vpReady: Bool = false
+    @Published var vpModelError: String? = nil
+    @Published var vpEnabled: Bool = true
+    @Published var vpThreshold: Float = 0.46
+    @Published var vpProfiles: [VoiceprintEngine.Profile] = []
+    @Published var vpTemplateCount: Int = 0
+    @Published var vpLogs: [String] = []
+
+    let vpEngine = VoiceprintEngine.shared
+
     var displayHost: String {
         if !lanEnabled { return "127.0.0.1" }
         return lanIPs.first ?? "0.0.0.0"
@@ -67,6 +78,7 @@ final class AudioBridgeServer: ObservableObject {
     private var statusListener: NWListener?
     private var pendingSessions: [ObjectIdentifier: ClientSession] = [:]
     private var currentMicSession: ClientSession?
+    private var currentMicGate: VoiceprintGate?
     private var currentSpkSession: ClientSession?
     private var serverGeneration: Int = 0
 
@@ -86,10 +98,13 @@ final class AudioBridgeServer: ObservableObject {
     private var rawLogs: [String] = []
 
     private var uiTimer: Timer?
+    private var lastVpProfileSig: String = ""
 
     init() {
         loadConfig()
         refreshIPs()
+        vpEngine.preloadAsync()
+        refreshVoiceprintState()
 
         audioEngine.onLog = { [weak self] msg in
             self?.addLog(msg)
@@ -181,6 +196,57 @@ final class AudioBridgeServer: ObservableObject {
         }
     }
 
+    func requestMicPermission(completion: @escaping (Bool) -> Void) {
+        AVAudioSession.sharedInstance().requestRecordPermission { granted in
+            DispatchQueue.main.async {
+                completion(granted)
+            }
+        }
+    }
+
+    func captureLocalPCM(seconds: Double, onProgress: ((Double, Int) -> Void)? = nil) throws -> Data {
+        try audioEngine.captureLocalPCM(seconds: seconds, voiceProcessing: aecEnabled, onProgress: onProgress)
+    }
+
+    func setVpEnabled(_ enabled: Bool) {
+        vpEngine.setEnabled(enabled)
+        refreshVoiceprintState()
+    }
+
+    func setVpThreshold(_ thr: Float) {
+        vpEngine.setThreshold(thr)
+        refreshVoiceprintState()
+    }
+
+    func deleteVpProfile(_ name: String) {
+        vpEngine.deleteProfile(name)
+        refreshVoiceprintState()
+    }
+
+    func refreshVoiceprintState() {
+        let ready = vpEngine.isModelReady()
+        let err = vpEngine.getModelError()
+        let en = vpEngine.isEnabled()
+        let thr = vpEngine.getThreshold()
+        let profs = vpEngine.listProfiles()
+        let tplCount = vpEngine.getTotalTemplateCount()
+        let logs = vpEngine.getRecentLogs()
+        let sig = profs.map { "\($0.name):\($0.templates.count):\($0.created)" }.joined(separator: ";")
+
+        DispatchQueue.main.async {
+            if self.vpReady != ready { self.vpReady = ready }
+            if self.vpModelError != err { self.vpModelError = err }
+            if self.vpEnabled != en { self.vpEnabled = en }
+            if abs(self.vpThreshold - thr) > 0.001 { self.vpThreshold = thr }
+            if sig != self.lastVpProfileSig || self.vpProfiles.count != profs.count {
+                self.lastVpProfileSig = sig
+                self.vpProfiles = profs
+            }
+            if self.vpTemplateCount != tplCount { self.vpTemplateCount = tplCount }
+            if self.vpLogs != logs { self.vpLogs = logs }
+        }
+    }
+
     // MARK: - Start / Stop
 
     func startWithPermissionCheck() {
@@ -200,6 +266,7 @@ final class AudioBridgeServer: ObservableObject {
     func start() {
         guard !isRunning else { return }
         refreshIPs()
+        vpEngine.preloadAsync()
 
         do {
             try audioEngine.start(voiceProcessing: aecEnabled)
@@ -240,6 +307,8 @@ final class AudioBridgeServer: ObservableObject {
             pending.forEach { $0.close() }
             self.currentMicSession?.close()
             self.currentMicSession = nil
+            self.currentMicGate?.close()
+            self.currentMicGate = nil
             self.currentSpkSession?.close()
             self.currentSpkSession = nil
             self.audioListener?.cancel()
@@ -276,6 +345,8 @@ final class AudioBridgeServer: ObservableObject {
             pending.forEach { $0.close() }
             self.currentMicSession?.close()
             self.currentMicSession = nil
+            self.currentMicGate?.close()
+            self.currentMicGate = nil
             self.currentSpkSession?.close()
             self.currentSpkSession = nil
             self.audioListener?.cancel()
@@ -381,11 +452,15 @@ final class AudioBridgeServer: ObservableObject {
                     self.stateLock.lock()
                     self.rawMicActive = true
                     self.stateLock.unlock()
-                    self.audioEngine.setMicSink { [weak self, weak sess] chunk in
+                    self.currentMicGate?.close()
+                    let gate = VoiceprintGate(engine: self.vpEngine, rate: 16_000, channels: 1)
+                    self.currentMicGate = gate
+                    self.audioEngine.setMicSink { [weak self, weak sess, weak gate] chunk in
                         guard let self = self, let sess = sess else { return }
-                        sess.sendMicChunk(chunk)
+                        let outChunk = gate?.process(chunk) ?? chunk
+                        sess.sendMicChunk(outChunk)
                         self.stateLock.lock()
-                        self.rawMicBytes += Int64(chunk.count)
+                        self.rawMicBytes += Int64(outChunk.count)
                         self.stateLock.unlock()
                     }
                     self.addLog("Mic stream started (\(sess.remote))")
@@ -429,6 +504,8 @@ final class AudioBridgeServer: ObservableObject {
                     if self.currentMicSession === sess {
                         self.currentMicSession = nil
                         self.audioEngine.setMicSink(nil)
+                        self.currentMicGate?.close()
+                        self.currentMicGate = nil
                         self.stateLock.lock()
                         self.rawMicActive = false
                         self.stateLock.unlock()
@@ -490,13 +567,17 @@ final class AudioBridgeServer: ObservableObject {
             "nsAvailable": true,
             "nsEnabled": aecEnabled,
             "nsAttached": audioEngine.voiceProcessingActive,
-            "vpReady": false,
-            "vpEnabled": false,
+            "vpReady": vpEngine.isModelReady(),
+            "vpEnabled": vpEngine.isEnabled(),
+            "vpProfiles": vpEngine.listProfiles().count,
+            "vpTemplates": vpEngine.getTotalTemplateCount(),
+            "vpThreshold": Double((vpEngine.getThreshold() * 100.0).rounded() / 100.0),
             "micRms": rms,
             "micPeak": peak,
             "micBytes": mBytes,
             "spkBytes": sBytes,
             "spkClears": sClears,
+            "vpLogs": vpEngine.getRecentLogs(),
             "logs": logsCopy,
         ]
 
@@ -557,6 +638,7 @@ final class AudioBridgeServer: ObservableObject {
         if isRunning {
             aecAttached = audioEngine.voiceProcessingActive
         }
+        refreshVoiceprintState()
     }
 }
 

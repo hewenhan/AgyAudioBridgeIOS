@@ -15,8 +15,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Show Xcode version
-        run: xcodebuild -version
+      - name: Show Xcode and CocoaPods versions
+        run: |
+          xcodebuild -version
+          pod --version || brew install cocoapods
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -24,16 +26,26 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
+      - name: Install CocoaPods dependencies
+        run: |
+          set -o pipefail
+          pod install --repo-update 2>&1 | tee pod.log || {
+            grep -E "error:|ERROR|\[!\]" pod.log | head -n 30 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            exit 1
+          }
+
       - name: Build unsigned Release arm64 .app
         env:
           BUILD_NUM: ${{ github.run_number }}
         run: |
           set -o pipefail
-          MARKETING_VER="1.0.${BUILD_NUM}"
+          MARKETING_VER="2.0.${BUILD_NUM}"
           echo "MARKETING_VER=${MARKETING_VER}" >> "$GITHUB_ENV"
           echo "BUILD_NUM=${BUILD_NUM}" >> "$GITHUB_ENV"
           xcodebuild \
-            -project AgyAudioBridge.xcodeproj \
+            -workspace AgyAudioBridge.xcworkspace \
             -scheme AgyAudioBridge \
             -configuration Release \
             -sdk iphoneos \
@@ -46,7 +58,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             AD_HOC_CODE_SIGNING_ALLOWED=NO \
             build 2>&1 | tee build.log || {
-              grep -E "error:|BUILD FAILED" build.log | head -n 20 | while IFS= read -r line; do
+              grep -E "error:|BUILD FAILED" build.log | head -n 30 | while IFS= read -r line; do
                 echo "::error::${line}"
               done
               exit 1
@@ -56,6 +68,8 @@ jobs:
         run: |
           APP_PATH="build/Build/Products/Release-iphoneos/AgyAudioBridge.app"
           test -d "$APP_PATH"
+          test -f "$APP_PATH/campplus_zh_en.onnx"
+          ls -lh "$APP_PATH/campplus_zh_en.onnx"
           rm -rf dist AgyAudioBridge.ipa
           mkdir -p dist/Payload
           cp -R "$APP_PATH" dist/Payload/
@@ -82,14 +96,20 @@ jobs:
           source_url = f"https://github.com/{repo}/releases/download/latest/sidestore-source.json"
           download_url = f"https://github.com/{repo}/releases/download/latest/AgyAudioBridge.ipa"
           icon_url = f"https://raw.githubusercontent.com/{repo}/master/Assets/icon.png"
-          desc = f"v{ver} (build {build_num}, commit {sha7}) - JETSKI-AUDIO/1 + Apple VoiceProcessingIO hardware AEC/NS."
+          desc = (
+              f"v{ver} (build {build_num}, commit {sha7}) - "
+              "JETSKI-AUDIO/1 + VoiceProcessingIO hardware AEC/NS + on-device 3D-Speaker CAM++ voiceprint FIFO gate."
+          )
 
           doc = {
               "name": "AgyAudioBridge iOS",
               "identifier": "com.hewenhan.agyaudiobridge.source",
               "sourceURL": source_url,
-              "subtitle": "Native JETSKI-AUDIO/1 audio bridge for Antigravity CLI",
-              "description": "Automated builds of AgyAudioBridge for iOS with Apple VoiceProcessingIO hardware AEC/NS.",
+              "subtitle": "Native JETSKI-AUDIO/1 audio & voiceprint bridge for Antigravity CLI",
+              "description": (
+                  "Automated builds of AgyAudioBridge for iOS with Apple VoiceProcessingIO hardware AEC/NS "
+                  "and on-device 3D-Speaker CAM++ voiceprint verification."
+              ),
               "iconURL": icon_url,
               "website": f"https://github.com/{repo}",
               "tintColor": "#3FB950",
@@ -98,10 +118,12 @@ jobs:
                       "name": "AudioBridge",
                       "bundleIdentifier": "com.hewenhan.agyaudiobridge",
                       "developerName": "hewenhan",
-                      "subtitle": "Native Antigravity CLI (JETSKI-AUDIO/1) iOS audio bridge",
+                      "subtitle": "Native Antigravity CLI (JETSKI-AUDIO/1) iOS audio & voiceprint bridge",
                       "localizedDescription": (
                           "Single-port bidirectional JETSKI-AUDIO/1 TCP audio bridge for Antigravity CLI (ANTIGRAVITY_MIC). "
-                          "Uses Apple VoiceProcessingIO for hardware AEC/NS and supports lock-screen background audio."
+                          "Uses Apple VoiceProcessingIO for hardware AEC/NS, supports lock-screen background audio, "
+                          "and includes an on-device 3D-Speaker CAM++ (ONNX Runtime) voiceprint verification gate with "
+                          "constant-delay FIFO lookahead."
                       ),
                       "iconURL": icon_url,
                       "tintColor": "#3FB950",
@@ -137,7 +159,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TITLE="AgyAudioBridge iOS v${MARKETING_VER} (build ${BUILD_NUM})"
-          NOTES="Automated iOS build from commit ${GITHUB_SHA:0:7}. SideStore Source URL: https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/sidestore-source.json"
+          NOTES="Automated iOS build from commit ${GITHUB_SHA:0:7}. Includes on-device 3D-Speaker CAM++ voiceprint FIFO gate. SideStore Source URL: https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/sidestore-source.json"
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest AgyAudioBridge.ipa sidestore-source.json --clobber
             gh release edit latest --title "$TITLE" --notes "$NOTES"

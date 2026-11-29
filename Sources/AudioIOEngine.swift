@@ -31,7 +31,9 @@ final class AudioIOEngine: NSObject {
     )!
     private var micAccumulator = Data()
     private var micSink: ((Data) -> Void)?
+    private var captureSink: ((Data, Int) -> Void)?
     private var levelHandler: ((Int, Int) -> Void)?
+    private let captureSerializeLock = NSLock()
 
     // Speaker conversion state (accessed on ioQueue)
     private var mixerFormat: AVAudioFormat?
@@ -55,7 +57,9 @@ final class AudioIOEngine: NSObject {
     func setMicSink(_ sink: ((Data) -> Void)?) {
         micStateLock.lock()
         micSink = sink
-        micAccumulator.removeAll(keepingCapacity: true)
+        if sink == nil && captureSink == nil {
+            micAccumulator.removeAll(keepingCapacity: true)
+        }
         micStateLock.unlock()
     }
 
@@ -63,6 +67,113 @@ final class AudioIOEngine: NSObject {
         micStateLock.lock()
         levelHandler = handler
         micStateLock.unlock()
+    }
+
+    /// Capture local 16kHz mono s16le PCM for voiceprint enrollment / testing.
+    ///
+    /// If the shared AVAudioEngine is already running, taps directly into its converted 16kHz stream
+    /// without restarting or disrupting any active TCP audio bridge session.
+    /// If stopped, temporarily starts the engine, discards an 80ms warmup transient, records, and stops cleanly.
+    func captureLocalPCM(
+        seconds: Double,
+        voiceProcessing: Bool,
+        onProgress: ((Double, Int) -> Void)? = nil
+    ) throws -> Data {
+        captureSerializeLock.lock()
+        defer { captureSerializeLock.unlock() }
+
+        let targetBytes = max(640, Int(seconds * Self.micSampleRate * 2.0))
+        let warmupBytes = 2_560 // 80ms hardware DSP startup transient discard
+
+        var startedTemporarily = false
+        var startError: Error?
+        ioQueue.sync {
+            if !self.isEngineRunning {
+                self.voiceProcessingRequested = voiceProcessing
+                self.installObserversIfNeeded()
+                do {
+                    try self.startEngineLocked()
+                    startedTemporarily = true
+                } catch {
+                    startError = error
+                }
+            }
+        }
+        if let err = startError {
+            throw err
+        }
+
+        let bufLock = NSLock()
+        var captured = Data()
+        captured.reserveCapacity(targetBytes + 1280)
+        var skipped = 0
+        var finished = false
+        let doneSem = DispatchSemaphore(value: 0)
+
+        micStateLock.lock()
+        captureSink = { chunk, rms in
+            bufLock.lock()
+            if finished {
+                bufLock.unlock()
+                return
+            }
+            if skipped < warmupBytes {
+                let needSkip = warmupBytes - skipped
+                if chunk.count <= needSkip {
+                    skipped += chunk.count
+                    bufLock.unlock()
+                    return
+                } else {
+                    skipped = warmupBytes
+                    let rem = chunk.suffix(chunk.count - needSkip)
+                    let take = min(rem.count, targetBytes - captured.count)
+                    if take > 0 {
+                        captured.append(rem.prefix(take))
+                    }
+                }
+            } else {
+                let take = min(chunk.count, targetBytes - captured.count)
+                if take > 0 {
+                    captured.append(chunk.prefix(take))
+                }
+            }
+            let curBytes = captured.count
+            let nowDone = curBytes >= targetBytes
+            if nowDone {
+                finished = true
+            }
+            bufLock.unlock()
+
+            onProgress?(Double(curBytes) / 32_000.0, rms)
+            if nowDone {
+                doneSem.signal()
+            }
+        }
+        micStateLock.unlock()
+
+        defer {
+            micStateLock.lock()
+            captureSink = nil
+            if micSink == nil {
+                micAccumulator.removeAll(keepingCapacity: true)
+            }
+            micStateLock.unlock()
+
+            if startedTemporarily {
+                ioQueue.sync {
+                    if !self.shouldRun && self.isEngineRunning {
+                        self.stopEngineLocked(deactivateSession: true)
+                    }
+                }
+            }
+        }
+
+        _ = doneSem.wait(timeout: .now() + seconds + 2.5)
+
+        bufLock.lock()
+        let result = captured
+        bufLock.unlock()
+        return result
     }
 
     func start(voiceProcessing: Bool) throws {
@@ -321,6 +432,7 @@ final class AudioIOEngine: NSObject {
         }
         let targetFmt = micTargetFormat
         let sink = micSink
+        let capSink = captureSink
         let lvlHandler = levelHandler
 
         let ratio = targetFmt.sampleRate / inputBuffer.format.sampleRate
@@ -363,7 +475,7 @@ final class AudioIOEngine: NSObject {
         let rms = count > 0 ? Int(sqrt(sumSq / Double(count))) : 0
 
         var readyChunks: [Data] = []
-        if sink != nil {
+        if sink != nil || capSink != nil {
             let raw = Data(bytes: samples, count: byteCount)
             micAccumulator.append(raw)
             while micAccumulator.count >= AudioIOEngine.micChunkBytes {
@@ -378,6 +490,11 @@ final class AudioIOEngine: NSObject {
         if let sink = sink {
             for chunk in readyChunks {
                 sink(chunk)
+            }
+        }
+        if let capSink = capSink {
+            for chunk in readyChunks {
+                capSink(chunk, rms)
             }
         }
     }

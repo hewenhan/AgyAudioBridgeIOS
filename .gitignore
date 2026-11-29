@@ -1,6 +1,11 @@
 .DS_Store
 *.xcodeproj
+*.xcworkspace
+Pods/
+Podfile.lock
 build/
 dist/
 *.ipa
 DerivedData/
+build.log
+sidestore-source.json
