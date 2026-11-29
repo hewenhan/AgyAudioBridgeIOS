@@ -71,18 +71,18 @@ final class AudioBridgeServer: ObservableObject {
 
     // Thread-safe counters read by status endpoint and UI ticker
     private let stateLock = NSLock()
-    private var _micBytes: Int64 = 0
-    private var _spkBytes: Int64 = 0
-    private var _spkClears: Int64 = 0
-    private var _micRms: Int = 0
-    private var _micPeak: Int = 0
-    private var _micActive: Bool = false
-    private var _spkActive: Bool = false
-    private var _running: Bool = false
-    private var _lastClient: String = ""
-    private var _bindError: String = ""
-    private var _audioRoute: String = ""
-    private var _logs: [String] = []
+    private var rawMicBytes: Int64 = 0
+    private var rawSpkBytes: Int64 = 0
+    private var rawSpkClears: Int64 = 0
+    private var rawMicRms: Int = 0
+    private var rawMicPeak: Int = 0
+    private var rawMicActive: Bool = false
+    private var rawSpkActive: Bool = false
+    private var rawRunning: Bool = false
+    private var rawLastClient: String = ""
+    private var rawBindError: String = ""
+    private var rawAudioRoute: String = ""
+    private var rawLogs: [String] = []
 
     private var uiTimer: Timer?
 
@@ -96,7 +96,7 @@ final class AudioBridgeServer: ObservableObject {
         audioEngine.onRouteChanged = { [weak self] route in
             guard let self = self else { return }
             self.stateLock.lock()
-            self._audioRoute = route
+            self.rawAudioRoute = route
             self.stateLock.unlock()
             DispatchQueue.main.async {
                 self.audioRoute = route
@@ -105,8 +105,8 @@ final class AudioBridgeServer: ObservableObject {
         audioEngine.setLevelHandler { [weak self] rms, peak in
             guard let self = self else { return }
             self.stateLock.lock()
-            self._micRms = rms
-            self._micPeak = peak
+            self.rawMicRms = rms
+            self.rawMicPeak = peak
             self.stateLock.unlock()
         }
 
@@ -209,8 +209,8 @@ final class AudioBridgeServer: ObservableObject {
         }
 
         stateLock.lock()
-        _running = true
-        _bindError = ""
+        rawRunning = true
+        rawBindError = ""
         stateLock.unlock()
 
         DispatchQueue.main.async {
@@ -225,11 +225,11 @@ final class AudioBridgeServer: ObservableObject {
 
     func stop() {
         stateLock.lock()
-        _running = false
-        _micActive = false
-        _spkActive = false
-        _micRms = 0
-        _micPeak = 0
+        rawRunning = false
+        rawMicActive = false
+        rawSpkActive = false
+        rawMicRms = 0
+        rawMicPeak = 0
         stateLock.unlock()
 
         serverQueue.async {
@@ -357,7 +357,7 @@ final class AudioBridgeServer: ObservableObject {
     private func handleNewAudioConnectionLocked(_ conn: NWConnection) {
         let remoteDesc = "\(conn.endpoint)"
         stateLock.lock()
-        _lastClient = remoteDesc
+        rawLastClient = remoteDesc
         stateLock.unlock()
 
         let session = ClientSession(
@@ -371,13 +371,13 @@ final class AudioBridgeServer: ObservableObject {
                         self.currentMicSession = sess
                     }
                     self.stateLock.lock()
-                    self._micActive = true
+                    self.rawMicActive = true
                     self.stateLock.unlock()
                     self.audioEngine.setMicSink { [weak self, weak sess] chunk in
                         guard let self = self, let sess = sess else { return }
                         sess.sendMicChunk(chunk)
                         self.stateLock.lock()
-                        self._micBytes += Int64(chunk.count)
+                        self.rawMicBytes += Int64(chunk.count)
                         self.stateLock.unlock()
                     }
                     self.addLog("Mic stream started (\(sess.remote))")
@@ -392,7 +392,7 @@ final class AudioBridgeServer: ObservableObject {
                     }
                     self.audioEngine.prepareSpeaker(rate: rate)
                     self.stateLock.lock()
-                    self._spkActive = true
+                    self.rawSpkActive = true
                     self.stateLock.unlock()
                     self.addLog("Speaker started rate=\(rate) (\(sess.remote))")
                 }
@@ -401,14 +401,14 @@ final class AudioBridgeServer: ObservableObject {
                 guard let self = self else { return }
                 self.audioEngine.enqueueSpeakerPCM(pcm)
                 self.stateLock.lock()
-                self._spkBytes += Int64(pcm.count)
+                self.rawSpkBytes += Int64(pcm.count)
                 self.stateLock.unlock()
             },
             onSpeakerClear: { [weak self] in
                 guard let self = self else { return }
                 self.audioEngine.clearSpeaker()
                 self.stateLock.lock()
-                self._spkClears += 1
+                self.rawSpkClears += 1
                 self.stateLock.unlock()
                 self.addLog("Speaker barge-in clear ('C')")
             },
@@ -419,14 +419,14 @@ final class AudioBridgeServer: ObservableObject {
                         self.currentMicSession = nil
                         self.audioEngine.setMicSink(nil)
                         self.stateLock.lock()
-                        self._micActive = false
+                        self.rawMicActive = false
                         self.stateLock.unlock()
                         self.addLog("Mic stream closed")
                     }
                     if self.currentSpkSession === sess {
                         self.currentSpkSession = nil
                         self.stateLock.lock()
-                        self._spkActive = false
+                        self.rawSpkActive = false
                         self.stateLock.unlock()
                         self.addLog("Speaker stream closed")
                     }
@@ -440,18 +440,18 @@ final class AudioBridgeServer: ObservableObject {
 
     private func buildStatusJSON() -> String {
         stateLock.lock()
-        let running = _running
-        let micA = _micActive
-        let spkA = _spkActive
-        let rms = _micRms
-        let peak = _micPeak
-        let mBytes = _micBytes
-        let sBytes = _spkBytes
-        let sClears = _spkClears
-        let client = _lastClient
-        let bErr = _bindError
-        let route = _audioRoute
-        let logsCopy = _logs
+        let running = rawRunning
+        let micA = rawMicActive
+        let spkA = rawSpkActive
+        let rms = rawMicRms
+        let peak = rawMicPeak
+        let mBytes = rawMicBytes
+        let sBytes = rawSpkBytes
+        let sClears = rawSpkClears
+        let client = rawLastClient
+        let bErr = rawBindError
+        let route = rawAudioRoute
+        let logsCopy = rawLogs
         stateLock.unlock()
 
         let ips = NetworkUtils.localLanIPs()
@@ -497,7 +497,7 @@ final class AudioBridgeServer: ObservableObject {
 
     private func setBindError(_ msg: String) {
         stateLock.lock()
-        _bindError = msg
+        rawBindError = msg
         stateLock.unlock()
         DispatchQueue.main.async {
             self.bindError = msg
@@ -510,11 +510,11 @@ final class AudioBridgeServer: ObservableObject {
         let line = "[\(df.string(from: Date()))] \(msg)"
 
         stateLock.lock()
-        _logs.append(line)
-        if _logs.count > 12 {
-            _logs.removeFirst(_logs.count - 12)
+        rawLogs.append(line)
+        if rawLogs.count > 12 {
+            rawLogs.removeFirst(rawLogs.count - 12)
         }
-        let snapshot = _logs
+        let snapshot = rawLogs
         stateLock.unlock()
 
         DispatchQueue.main.async {
@@ -524,14 +524,14 @@ final class AudioBridgeServer: ObservableObject {
 
     private func syncPublishedStats() {
         stateLock.lock()
-        let micA = _micActive
-        let spkA = _spkActive
-        let rms = _micRms
-        let peak = _micPeak
-        let mBytes = _micBytes
-        let sBytes = _spkBytes
-        let sClears = _spkClears
-        let client = _lastClient
+        let micA = rawMicActive
+        let spkA = rawSpkActive
+        let rms = rawMicRms
+        let peak = rawMicPeak
+        let mBytes = rawMicBytes
+        let sBytes = rawSpkBytes
+        let sClears = rawSpkClears
+        let client = rawLastClient
         stateLock.unlock()
 
         micActive = micA
